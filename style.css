@@ -106,7 +106,7 @@ svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width:
 .row button { flex: 1; padding: 11px; border-radius: 10px; background: var(--bg); color: var(--accent); font-weight: 600; }
 .row button.danger { color: var(--danger); }
 
-#toast {
+#toast { white-space: pre-line;
   position: fixed; left: 50%; bottom: calc(90px + env(safe-area-inset-bottom)); transform: translateX(-50%);
   max-width: 88%; background: rgba(40,40,42,.95); color: #fff; padding: 10px 16px; border-radius: 12px;
   font-size: 14px; z-index: 50; text-align: center;
