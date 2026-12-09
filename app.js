@@ -10,6 +10,19 @@
 
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 
+  // 本文は文字列。写真は「[[photo:ID]]」だけの行として、文中の好きな位置に入る。
+  const TOKEN = /^\[\[photo:([a-z0-9]+)\]\]$/;
+  const tokenOf = (id) => '[[photo:' + id + ']]';
+  const plainText = (text) => text.split('\n').filter((l) => !TOKEN.test(l.trim())).join('\n');
+  function tokensIn(text) {
+    const ids = [];
+    for (const l of text.split('\n')) {
+      const m = TOKEN.exec(l.trim());
+      if (m && !ids.includes(m[1])) ids.push(m[1]);
+    }
+    return ids;
+  }
+
   let current = null;          // 編集中のメモ
   let pendingSave = false;
   let saveTimer = null;
@@ -17,6 +30,8 @@
   let listUrls = [];           // 一覧サムネイルの objectURL
   let editorUrls = [];         // 編集画面の写真の objectURL
   let viewerPhotoId = null;
+  let viewerFig = null;
+  let savedRange = null;       // エディタ内の最後のカーソル位置
   let pushedEditor = false;
   let toastTimer = null;
 
@@ -37,73 +52,7 @@
     return d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate();
   }
 
-  function splitLines(text) {
-    return text.split('\n').map((l) => l.trim());
-  }
-
   function revokeAll(arr) { arr.forEach((u) => URL.revokeObjectURL(u)); arr.length = 0; }
-
-
-  // ---------- クリップボード（HTML→文字＋画像） ----------
-  async function imagesFromHtml(html) {
-    const doc = new DOMParser().parseFromString(html, 'text/html');
-    const files = [], failed = [];
-    for (const img of Array.from(doc.images)) {
-      const u = img.getAttribute('src') || '';
-      try {
-        if (!(u.startsWith('data:image/') || u.startsWith('blob:'))) throw new Error('unsupported');
-        const b = await (await fetch(u)).blob();
-        files.push(new File([b], 'paste.jpg', { type: b.type || 'image/jpeg' }));
-      } catch { failed.push(u.slice(0, 30) || '(src空)'); }
-    }
-    return { files, failed, text: doc.body ? doc.body.innerText || doc.body.textContent || '' : '' };
-  }
-
-  function insertAtCursor(txt) {
-    if (!txt) return;
-    const ta = $('#text');
-    ta.focus();
-    if (!document.execCommand('insertText', false, txt)) {
-      const a = ta.selectionStart, b = ta.selectionEnd;
-      ta.value = ta.value.slice(0, a) + txt + ta.value.slice(b);
-      ta.selectionStart = ta.selectionEnd = a + txt.length;
-      ta.dispatchEvent(new Event('input'));
-    }
-  }
-
-  async function pasteFromClipboardButton() {
-    if (!current) return;
-    if (!navigator.clipboard || !navigator.clipboard.read) {
-      toast('この端末では貼り付けボタンを使えません。入力欄に直接貼り付けてください', 4500);
-      return;
-    }
-    let items;
-    try { items = await navigator.clipboard.read(); }
-    catch (e) { toast('クリップボードを読めませんでした（許可が必要です）', 4500); return; }
-    const types = [];
-    let files = [], text = '', failed = [], plain = '';
-    for (const it of items) {
-      types.push(...it.types);
-      for (const t of it.types) {
-        try {
-          if (t.startsWith('image/')) {
-            const b = await it.getType(t);
-            files.push(new File([b], 'paste.' + (t.split('/')[1] || 'jpg'), { type: t }));
-          } else if (t === 'text/html') {
-            const r = await imagesFromHtml(await (await it.getType(t)).text());
-            files.push(...r.files); failed.push(...r.failed); text = r.text;
-          } else if (t === 'text/plain') {
-            plain = await (await it.getType(t)).text();
-          }
-        } catch {}
-      }
-    }
-    const body = plain || text;
-    if (body) insertAtCursor(body);
-    if (files.length) { await addPhotos(files); toast(files.length + '枚の写真を追加しました'); return; }
-    // 取得できなかった場合は、何が入っていたかを表示（原因調査用）
-    toast('写真は取得できませんでした\n種類: ' + (types.join(', ') || 'なし') + (failed.length ? '\n画像src: ' + failed.join(' | ') : ''), 9000);
-  }
 
   // ---------- 保存 ----------
   function touch() {
@@ -136,7 +85,7 @@
   }
 
   async function dropIfEmpty(n) {
-    if (!n.text.trim() && n.photoIds.length === 0) await removeNoteLocally(n);
+    if (!plainText(n.text).trim() && tokensIn(n.text).length === 0 && n.photoIds.length === 0) await removeNoteLocally(n);
   }
 
   // ---------- 一覧 ----------
@@ -144,7 +93,7 @@
     const all = await DB.getAll('notes');
     const q = $('#search').value.trim().toLowerCase();
     const notes = all
-      .filter((n) => !n.deleted && (!q || n.text.toLowerCase().includes(q)))
+      .filter((n) => !n.deleted && (!q || plainText(n.text).toLowerCase().includes(q)))
       .sort((a, b) => b.updatedAt - a.updatedAt);
 
     revokeAll(listUrls);
@@ -153,34 +102,34 @@
     $('#empty').hidden = notes.length > 0 || !!q;
 
     for (const n of notes) {
-      const lines = splitLines(n.text);
+      const lines = plainText(n.text).split('\n').map((l) => l.trim()).filter(Boolean);
       const first = lines[0] || '';
+      const rest = lines.slice(1);
+      const photoIds = tokensIn(n.text);
+      const thumbId = photoIds[0] || n.photoIds[0];
       const li = document.createElement('li');
       li.className = 'item' + (settings.mode === 'first' ? ' compact' : '');
 
       const body = document.createElement('div'); body.className = 'body';
       const head = document.createElement('div'); head.className = 'head';
       const t = document.createElement('div'); t.className = 't';
-      if (first) t.textContent = first; else { t.textContent = n.photoIds.length ? '（写真のメモ）' : '新規メモ'; t.classList.add('untitled'); }
+      if (first) t.textContent = first; else { t.textContent = thumbId ? '（写真のメモ）' : '新規メモ'; t.classList.add('untitled'); }
       const d = document.createElement('div'); d.className = 'd'; d.textContent = fmtDate(n.updatedAt);
       head.append(t, d);
       body.append(head);
 
-      if (settings.mode !== 'first') {
-        const rest = n.text.split('\n').slice(1).map((l) => l.trim()).filter(Boolean);
-        if (rest.length) {
-          const p = document.createElement('div');
-          p.className = 'p' + (settings.mode === 'full' ? ' multi' : '');
-          p.textContent = settings.mode === 'full' ? rest.slice(0, 4).join('\n') : rest[0];
-          body.append(p);
-        }
+      if (settings.mode !== 'first' && rest.length) {
+        const p = document.createElement('div');
+        p.className = 'p' + (settings.mode === 'full' ? ' multi' : '');
+        p.textContent = settings.mode === 'full' ? rest.slice(0, 4).join('\n') : rest[0];
+        body.append(p);
       }
       li.append(body);
 
-      if (settings.thumb && n.photoIds.length) {
+      if (settings.thumb && thumbId) {
         const img = document.createElement('img'); img.className = 'th'; img.alt = '';
         li.append(img);
-        DB.get('photos', n.photoIds[0]).then((p) => {
+        DB.get('photos', thumbId).then((p) => {
           if (!p) return;
           const u = URL.createObjectURL(p.blob); listUrls.push(u); img.src = u;
         });
@@ -195,6 +144,7 @@
     await flush();
     if (current) { await dropIfEmpty(current); current = null; }
     revokeAll(editorUrls);
+    savedRange = null;
     pushedEditor = false;
     $('#editorView').hidden = true;
     $('#listView').hidden = false;
@@ -203,16 +153,185 @@
     scheduleSync();
   }
 
-  // ---------- 編集 ----------
+  // ---------- エディタ（文章の中に写真を置ける） ----------
+  const editor = () => $('#text');
+
+  function makeLine(t) {
+    const d = document.createElement('div');
+    if (t === '') d.appendChild(document.createElement('br')); else d.textContent = t;
+    return d;
+  }
+
+  async function makeFigure(id) {
+    const fig = document.createElement('figure');
+    fig.className = 'pic'; fig.contentEditable = 'false'; fig.dataset.photo = id;
+    const p = await DB.get('photos', id);
+    if (p) {
+      const u = URL.createObjectURL(p.blob); editorUrls.push(u);
+      const img = new Image(); img.src = u; img.alt = '写真'; img.draggable = false;
+      fig.append(img);
+      fig.onclick = () => openViewer(id, u, fig);
+    } else {
+      const d = document.createElement('div'); d.className = 'miss';
+      d.textContent = '写真（未取得：同期すると表示されます）';
+      fig.append(d);
+    }
+    return fig;
+  }
+
+  const isFig = (el) => !!(el && el.nodeType === 1 && el.dataset && el.dataset.photo);
+  const isEmptyLine = (el) => !!el && !isFig(el) && el.textContent.trim() === '' && !el.querySelector('figure');
+
+  function ensureTrailingLine() {
+    const root = editor();
+    if (!root.lastChild || isFig(root.lastChild)) root.appendChild(makeLine(''));
+  }
+
+  function updateEmpty() {
+    const root = editor();
+    root.classList.toggle('empty', !root.textContent.trim() && !root.querySelector('figure'));
+  }
+
+  async function renderEditor() {
+    const root = editor();
+    revokeAll(editorUrls);
+    root.innerHTML = '';
+    const text = current.text;
+    const inText = tokensIn(text);
+    for (const line of text.split('\n')) {
+      const m = TOKEN.exec(line.trim());
+      root.appendChild(m ? await makeFigure(m[1]) : makeLine(line));
+    }
+    // 旧形式のメモ（本文に位置のない写真）は末尾に並べる
+    for (const id of current.photoIds.filter((x) => !inText.includes(x))) root.appendChild(await makeFigure(id));
+    ensureTrailingLine();
+    updateEmpty();
+  }
+
+  // DOM → 本文の文字列
+  function serialize(root) {
+    let out = '';
+    const nl = () => { if (out && !out.endsWith('\n')) out += '\n'; };
+    const walk = (node) => {
+      for (const c of node.childNodes) {
+        if (c.nodeType === 3) {
+          out += c.nodeValue.replace(/ /g, ' ');
+        } else if (c.nodeType === 1) {
+          if (isFig(c)) { nl(); out += tokenOf(c.dataset.photo) + '\n'; }
+          else if (c.tagName === 'BR') out += '\n';
+          else if (/^(DIV|P|LI|H[1-6])$/.test(c.tagName)) { nl(); walk(c); if (!out.endsWith('\n')) out += '\n'; }
+          else walk(c);
+        }
+      }
+    };
+    walk(root);
+    if (out.endsWith('\n')) out = out.slice(0, -1);
+    return out;
+  }
+
+  function onEdit() {
+    if (!current) return;
+    const t = serialize(editor());
+    current.text = t;
+    current.photoIds = tokensIn(t);
+    updateEmpty();
+    touch();
+  }
+
+  // 直下に裸の文字や <br> があれば div で包む
+  function normalizeRoot(root) {
+    let run = null;
+    for (const k of Array.from(root.childNodes)) {
+      const block = k.nodeType === 1 && (isFig(k) || /^(DIV|P)$/.test(k.tagName));
+      if (block) { run = null; continue; }
+      if (!run) { run = document.createElement('div'); root.insertBefore(run, k); }
+      run.appendChild(k);
+    }
+    if (!root.firstChild) root.appendChild(makeLine(''));
+  }
+
+  function fixEmpty(el) {
+    if (!el.textContent && !el.querySelector('br')) el.appendChild(document.createElement('br'));
+  }
+
+  function findBlock(root, range) {
+    let n = range.startContainer;
+    if (n === root) return root.childNodes[Math.min(range.startOffset, root.childNodes.length - 1)];
+    while (n && n.parentNode !== root) n = n.parentNode;
+    return n;
+  }
+
+  // カーソル位置に items（{text} か {photo:id} の並び）を挿入する
+  async function insertItems(items) {
+    const root = editor();
+    normalizeRoot(root);
+    let range = savedRange && root.contains(savedRange.startContainer) ? savedRange : null;
+    let block = range ? findBlock(root, range) : root.lastChild;
+    let after = null, ref;
+
+    if (block && !isFig(block) && !range && isEmptyLine(block)) {
+      // 末尾の空行に入れる → その空行を置き換える
+      ref = block.nextSibling; block.remove(); block = null;
+    } else if (block && !isFig(block)) {
+      after = document.createElement('div');
+      if (range) {
+        const r2 = document.createRange();
+        r2.setStart(range.startContainer, range.startOffset);
+        r2.setEnd(block, block.childNodes.length);
+        after.appendChild(r2.extractContents());
+      }
+      fixEmpty(block); fixEmpty(after);
+      if (isEmptyLine(block)) { ref = block.nextSibling; block.remove(); block = null; }
+      else ref = block.nextSibling;
+    } else {
+      ref = block ? block.nextSibling : null;
+    }
+
+    let last = null;
+    for (const it of items) {
+      if (it.photo) { last = await makeFigure(it.photo); root.insertBefore(last, ref); }
+      else for (const line of it.text.split('\n')) { last = makeLine(line); root.insertBefore(last, ref); }
+    }
+    const lastIsFig = last && isFig(last);
+    let target = last;
+    if (after) {
+      // 後ろに本文が続くなら、空の行は作らない。写真が最後・または次が写真のときだけ入力用の空行を置く
+      const needLine = isEmptyLine(after) ? (lastIsFig && (!ref || isFig(ref))) : true;
+      if (needLine) { root.insertBefore(after, ref); target = after; }
+      else if (lastIsFig && ref) target = ref;
+    }
+    ensureTrailingLine();
+    if (!target || isFig(target)) target = root.lastChild;
+
+    const r = document.createRange();
+    r.selectNodeContents(target); r.collapse(true);
+    savedRange = r;
+    if (document.activeElement === root) { const s = getSelection(); s.removeAllRanges(); s.addRange(r.cloneRange()); }
+    onEdit();
+  }
+
+  function insertPlain(txt) {
+    const root = editor();
+    root.focus();
+    const sel = getSelection();
+    if (savedRange && root.contains(savedRange.startContainer) && !(sel.rangeCount && root.contains(sel.anchorNode))) {
+      sel.removeAllRanges(); sel.addRange(savedRange.cloneRange());
+    }
+    if (!document.execCommand('insertText', false, txt)) insertItems([{ text: txt }]);
+    else onEdit();
+  }
+
+  function focusEditorStart() {
+    const root = editor();
+    root.focus();
+    const r = document.createRange();
+    r.selectNodeContents(root.firstChild); r.collapse(true);
+    const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+  }
+
   function openEditor(id) {
     pushedEditor = true;
     location.hash = '#/n/' + id;
-  }
-
-  function autosize() {
-    const ta = $('#text');
-    ta.style.height = 'auto';
-    ta.style.height = Math.max(ta.scrollHeight, 200) + 'px';
   }
 
   async function showEditor(id) {
@@ -220,33 +339,11 @@
     const n = await DB.get('notes', id);
     if (!n || n.deleted) { location.replace('#/'); return; }
     current = n;
+    savedRange = null;
     $('#listView').hidden = true;
     $('#editorView').hidden = false;
-    const ta = $('#text');
-    ta.value = n.text;
-    autosize();
-    await renderPhotos();
-    if (!n.text && !n.photoIds.length) ta.focus();
-  }
-
-  async function renderPhotos() {
-    revokeAll(editorUrls);
-    const box = $('#photos');
-    box.innerHTML = '';
-    for (const pid of current.photoIds) {
-      const p = await DB.get('photos', pid);
-      const cell = document.createElement('button');
-      cell.className = 'ph';
-      if (p) {
-        const u = URL.createObjectURL(p.blob); editorUrls.push(u);
-        const img = new Image(); img.src = u; img.alt = '写真';
-        cell.append(img);
-        cell.onclick = () => openViewer(pid, u);
-      } else {
-        cell.textContent = '未取得（同期で取得）';
-      }
-      box.append(cell);
-    }
+    await renderEditor();
+    if (!plainText(n.text).trim() && tokensIn(n.text).length === 0 && !n.photoIds.length) focusEditorStart();
   }
 
   async function newNote() {
@@ -294,41 +391,143 @@
     }
   }
 
-  async function addPhotos(files) {
-    if (!current) return;
-    let added = 0;
-    for (const f of files) {
-      try {
-        const blob = await processImage(f);
-        const id = uid();
-        await DB.put('photos', { id, noteId: current.id, blob, mime: 'image/jpeg', dirty: true, driveId: null });
-        current.photoIds.push(id);
-        added++;
-      } catch (e) {
-        toast(e.message || '写真を追加できませんでした');
-      }
-    }
-    if (added) { touch(); await flush(); await renderPhotos(); }
+  async function savePhotoFile(f) {
+    const blob = await processImage(f);
+    const id = uid();
+    await DB.put('photos', { id, noteId: current.id, blob, mime: 'image/jpeg', dirty: true, driveId: null });
+    return id;
   }
 
-  function openViewer(pid, url) {
-    viewerPhotoId = pid;
+  async function addPhotos(files) {
+    if (!current) return;
+    const items = [];
+    for (const f of files) {
+      try { items.push({ photo: await savePhotoFile(f) }); }
+      catch (e) { toast(e.message || '写真を追加できませんでした'); }
+    }
+    if (items.length) { await insertItems(items); await flush(); }
+  }
+
+  function openViewer(pid, url, fig) {
+    viewerPhotoId = pid; viewerFig = fig;
     $('#vImg').src = url;
     $('#viewer').hidden = false;
   }
   function closeViewer() {
     $('#viewer').hidden = true;
     $('#vImg').removeAttribute('src');
-    viewerPhotoId = null;
+    viewerPhotoId = null; viewerFig = null;
   }
   async function deleteViewerPhoto() {
     if (!viewerPhotoId || !current) return;
     if (!confirm('この写真を削除しますか？')) return;
-    const pid = viewerPhotoId;
+    const pid = viewerPhotoId, fig = viewerFig;
     closeViewer();
-    current.photoIds = current.photoIds.filter((x) => x !== pid);
+    if (fig && fig.parentNode) fig.remove();
+    normalizeRoot(editor()); ensureTrailingLine();
     await DB.del('photos', pid);
-    touch(); await flush(); await renderPhotos();
+    onEdit(); await flush();
+  }
+
+  // ---------- 貼り付け（文章の中の写真の位置も再現） ----------
+  // HTML を [{text}|{src}] の並びにする
+  function htmlSequence(html) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const out = [];
+    const pushText = (t) => {
+      const last = out[out.length - 1];
+      if (last && last.text !== undefined) last.text += t; else out.push({ text: t });
+    };
+    const ensureNl = () => {
+      const last = out[out.length - 1];
+      if (last && last.text !== undefined && last.text && !last.text.endsWith('\n')) last.text += '\n';
+    };
+    const walk = (node) => {
+      for (const c of node.childNodes) {
+        if (c.nodeType === 3) pushText(c.nodeValue.replace(/[\r\n\t ]+/g, ' '));
+        else if (c.nodeType === 1) {
+          const tag = c.tagName;
+          if (tag === 'IMG') out.push({ src: c.getAttribute('src') || '' });
+          else if (tag === 'BR') pushText('\n');
+          else if (/^(SCRIPT|STYLE|HEAD|TITLE|META)$/.test(tag)) continue;
+          else {
+            const block = /^(DIV|P|LI|H[1-6]|UL|OL|TABLE|TR|BLOCKQUOTE|FIGURE|SECTION)$/.test(tag);
+            if (block) ensureNl();
+            walk(c);
+            if (block) ensureNl();
+          }
+        }
+      }
+    };
+    walk(doc.body || doc);
+    for (const it of out) {
+      if (it.text !== undefined) it.text = it.text.split('\n').map((l) => l.trim()).join('\n').replace(/^\n+|\n+$/g, '');
+    }
+    return out.filter((it) => it.text === undefined || it.text !== '');
+  }
+
+  async function handlePaste(html, txt, files, types) {
+    if (!current) return;
+    const seq = html ? htmlSequence(html) : [];
+    const imgCount = seq.filter((x) => x.src !== undefined).length;
+    if (!imgCount && !files.length) { if (txt) insertPlain(txt); return; }
+
+    const items = [], failed = [];
+    let ok = 0;
+    if (imgCount) {
+      let idx = 0;
+      for (const it of seq) {
+        if (it.text !== undefined) { items.push({ text: it.text }); continue; }
+        let file = null;
+        try {
+          if (!/^(data:image\/|blob:)/.test(it.src)) throw new Error('x');
+          const b = await (await fetch(it.src)).blob();
+          file = new File([b], 'p.jpg', { type: b.type || 'image/jpeg' });
+        } catch { failed.push(it.src.slice(0, 30) || '(src空)'); }
+        // 画像データが別枠で渡された場合は、HTML内の出現順で対応づける
+        if (!file && files.length === imgCount) file = files[idx];
+        idx++;
+        if (file) { try { items.push({ photo: await savePhotoFile(file) }); ok++; } catch {} }
+      }
+    } else {
+      if (txt) items.push({ text: txt });
+      for (const f of files) { try { items.push({ photo: await savePhotoFile(f) }); ok++; } catch {} }
+    }
+
+    if (ok) {
+      await insertItems(items); await flush();
+      toast(ok + '枚の写真を追加しました');
+    } else {
+      if (txt) insertPlain(txt);
+      toast('写真は取得できませんでした' + (types ? '\n種類: ' + (types.join(', ') || 'なし') : '') +
+        (failed.length ? '\n画像src: ' + failed.join(' | ') : ''), 9000);
+    }
+  }
+
+  async function pasteFromClipboardButton() {
+    if (!current) return;
+    if (!navigator.clipboard || !navigator.clipboard.read) {
+      toast('この端末では貼り付けボタンを使えません。入力欄に直接貼り付けてください', 4500);
+      return;
+    }
+    let items;
+    try { items = await navigator.clipboard.read(); }
+    catch { toast('クリップボードを読めませんでした（許可が必要です）', 4500); return; }
+    const types = []; const files = [];
+    let html = '', plain = '';
+    for (const it of items) {
+      types.push(...it.types);
+      for (const t of it.types) {
+        try {
+          if (t.startsWith('image/')) {
+            const b = await it.getType(t);
+            files.push(new File([b], 'paste.' + (t.split('/')[1] || 'jpg'), { type: t }));
+          } else if (t === 'text/html') html = await (await it.getType(t)).text();
+          else if (t === 'text/plain') plain = await (await it.getType(t)).text();
+        } catch {}
+      }
+    }
+    await handlePaste(html, plain, files, types);
   }
 
   // ---------- 同期 ----------
@@ -358,10 +557,7 @@
       if (!$('#listView').hidden) await renderList();
       else if (current && !pendingSave) {
         const fresh = await DB.get('notes', current.id);
-        if (fresh && fresh.updatedAt !== current.updatedAt) {
-          current = fresh; $('#text').value = fresh.text; autosize();
-        }
-        if (current) await renderPhotos();
+        if (fresh && !fresh.deleted) { current = fresh; await renderEditor(); }
       }
     } catch (e) {
       if (interactive) toast(e.message || '同期に失敗しました', 4500);
@@ -421,40 +617,30 @@
     $('#backBtn').onclick = goBack;
     $('#delBtn').onclick = deleteCurrent;
     $('#photoBtn').onclick = () => $('#file').click();
+    $('#pasteBtn').onclick = pasteFromClipboardButton;
     $('#file').onchange = async (e) => { const fs = Array.from(e.target.files); e.target.value = ''; await addPhotos(fs); };
-    $('#text').addEventListener('input', () => {
-      if (!current) return;
-      current.text = $('#text').value;
-      autosize();
-      touch();
-    });
-    // 画像の貼り付け（iPhoneメモ等からコピーした写真つき内容に対応）
-    $('#text').addEventListener('paste', async (e) => {
+
+    const ed = editor();
+    ed.addEventListener('input', onEdit);
+    ed.addEventListener('paste', (e) => {
+      e.preventDefault(); // 書式つきの貼り付けは使わず、文字と写真だけを取り込む
       const cd = e.clipboardData;
       if (!cd || !current) return;
+      const html = cd.getData('text/html');
+      const txt = cd.getData('text/plain');
       let files = Array.from(cd.files || []).filter((f) => f.type.startsWith('image/'));
       if (!files.length) {
         files = Array.from(cd.items || [])
           .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
           .map((it) => it.getAsFile()).filter(Boolean);
       }
-      let failed = [];
-      const html = cd.getData('text/html');
-      if (!files.length && html) {
-        const r = await imagesFromHtml(html);
-        files = r.files; failed = r.failed;
-      }
-      if (!files.length) {
-        if (failed.length) toast('写真は取得できませんでした。📋ボタンでも試してください\n画像src: ' + failed.join(' | '), 7000);
-        return; // 文字は通常どおり貼り付け
-      }
-      e.preventDefault();
-      const txt = cd.getData('text/plain');
-      if (txt) insertAtCursor(txt);
-      await addPhotos(files);
-      toast(files.length + '枚の写真を追加しました');
+      handlePaste(html, txt, files, null);
     });
-    $('#pasteBtn').onclick = pasteFromClipboardButton;
+    document.addEventListener('selectionchange', () => {
+      const s = getSelection();
+      if (s && s.rangeCount && ed.contains(s.anchorNode)) savedRange = s.getRangeAt(0).cloneRange();
+    });
+
     $('#search').addEventListener('input', renderList);
     $('#vClose').onclick = closeViewer;
     $('#vDel').onclick = deleteViewerPhoto;
