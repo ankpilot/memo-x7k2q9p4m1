@@ -43,6 +43,68 @@
 
   function revokeAll(arr) { arr.forEach((u) => URL.revokeObjectURL(u)); arr.length = 0; }
 
+
+  // ---------- クリップボード（HTML→文字＋画像） ----------
+  async function imagesFromHtml(html) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const files = [], failed = [];
+    for (const img of Array.from(doc.images)) {
+      const u = img.getAttribute('src') || '';
+      try {
+        if (!(u.startsWith('data:image/') || u.startsWith('blob:'))) throw new Error('unsupported');
+        const b = await (await fetch(u)).blob();
+        files.push(new File([b], 'paste.jpg', { type: b.type || 'image/jpeg' }));
+      } catch { failed.push(u.slice(0, 30) || '(src空)'); }
+    }
+    return { files, failed, text: doc.body ? doc.body.innerText || doc.body.textContent || '' : '' };
+  }
+
+  function insertAtCursor(txt) {
+    if (!txt) return;
+    const ta = $('#text');
+    ta.focus();
+    if (!document.execCommand('insertText', false, txt)) {
+      const a = ta.selectionStart, b = ta.selectionEnd;
+      ta.value = ta.value.slice(0, a) + txt + ta.value.slice(b);
+      ta.selectionStart = ta.selectionEnd = a + txt.length;
+      ta.dispatchEvent(new Event('input'));
+    }
+  }
+
+  async function pasteFromClipboardButton() {
+    if (!current) return;
+    if (!navigator.clipboard || !navigator.clipboard.read) {
+      toast('この端末では貼り付けボタンを使えません。入力欄に直接貼り付けてください', 4500);
+      return;
+    }
+    let items;
+    try { items = await navigator.clipboard.read(); }
+    catch (e) { toast('クリップボードを読めませんでした（許可が必要です）', 4500); return; }
+    const types = [];
+    let files = [], text = '', failed = [], plain = '';
+    for (const it of items) {
+      types.push(...it.types);
+      for (const t of it.types) {
+        try {
+          if (t.startsWith('image/')) {
+            const b = await it.getType(t);
+            files.push(new File([b], 'paste.' + (t.split('/')[1] || 'jpg'), { type: t }));
+          } else if (t === 'text/html') {
+            const r = await imagesFromHtml(await (await it.getType(t)).text());
+            files.push(...r.files); failed.push(...r.failed); text = r.text;
+          } else if (t === 'text/plain') {
+            plain = await (await it.getType(t)).text();
+          }
+        } catch {}
+      }
+    }
+    const body = plain || text;
+    if (body) insertAtCursor(body);
+    if (files.length) { await addPhotos(files); toast(files.length + '枚の写真を追加しました'); return; }
+    // 取得できなかった場合は、何が入っていたかを表示（原因調査用）
+    toast('写真は取得できませんでした\n種類: ' + (types.join(', ') || 'なし') + (failed.length ? '\n画像src: ' + failed.join(' | ') : ''), 9000);
+  }
+
   // ---------- 保存 ----------
   function touch() {
     current.updatedAt = Date.now();
@@ -376,23 +438,23 @@
           .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
           .map((it) => it.getAsFile()).filter(Boolean);
       }
-      if (!files.length) {
-        const html = cd.getData('text/html');
-        if (html) {
-          const srcs = Array.from(new DOMParser().parseFromString(html, 'text/html').images)
-            .map((i) => i.getAttribute('src') || '').filter((u) => u.startsWith('data:image/') || u.startsWith('blob:'));
-          for (const u of srcs) {
-            try { const b = await (await fetch(u)).blob(); files.push(new File([b], 'paste.jpg', { type: b.type })); } catch {}
-          }
-        }
+      let failed = [];
+      const html = cd.getData('text/html');
+      if (!files.length && html) {
+        const r = await imagesFromHtml(html);
+        files = r.files; failed = r.failed;
       }
-      if (!files.length) return; // 文字だけなら通常の貼り付け
+      if (!files.length) {
+        if (failed.length) toast('写真は取得できませんでした。📋ボタンでも試してください\n画像src: ' + failed.join(' | '), 7000);
+        return; // 文字は通常どおり貼り付け
+      }
       e.preventDefault();
       const txt = cd.getData('text/plain');
-      if (txt) document.execCommand('insertText', false, txt);
+      if (txt) insertAtCursor(txt);
       await addPhotos(files);
       toast(files.length + '枚の写真を追加しました');
     });
+    $('#pasteBtn').onclick = pasteFromClipboardButton;
     $('#search').addEventListener('input', renderList);
     $('#vClose').onclick = closeViewer;
     $('#vDel').onclick = deleteViewerPhoto;
