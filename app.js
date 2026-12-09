@@ -366,6 +366,33 @@
       autosize();
       touch();
     });
+    // 画像の貼り付け（iPhoneメモ等からコピーした写真つき内容に対応）
+    $('#text').addEventListener('paste', async (e) => {
+      const cd = e.clipboardData;
+      if (!cd || !current) return;
+      let files = Array.from(cd.files || []).filter((f) => f.type.startsWith('image/'));
+      if (!files.length) {
+        files = Array.from(cd.items || [])
+          .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
+          .map((it) => it.getAsFile()).filter(Boolean);
+      }
+      if (!files.length) {
+        const html = cd.getData('text/html');
+        if (html) {
+          const srcs = Array.from(new DOMParser().parseFromString(html, 'text/html').images)
+            .map((i) => i.getAttribute('src') || '').filter((u) => u.startsWith('data:image/') || u.startsWith('blob:'));
+          for (const u of srcs) {
+            try { const b = await (await fetch(u)).blob(); files.push(new File([b], 'paste.jpg', { type: b.type })); } catch {}
+          }
+        }
+      }
+      if (!files.length) return; // 文字だけなら通常の貼り付け
+      e.preventDefault();
+      const txt = cd.getData('text/plain');
+      if (txt) document.execCommand('insertText', false, txt);
+      await addPhotos(files);
+      toast(files.length + '枚の写真を追加しました');
+    });
     $('#search').addEventListener('input', renderList);
     $('#vClose').onclick = closeViewer;
     $('#vDel').onclick = deleteViewerPhoto;
