@@ -1,6 +1,6 @@
 // アプリ本体をキャッシュして、オフラインでも起動できるようにする。
 // ファイルを更新したら CACHE のバージョン番号を上げてください。
-const CACHE = 'memo-v2';
+const CACHE = 'memo-v3';
 const ASSETS = [
   './', 'index.html', 'style.css', 'config.js', 'db.js', 'sync.js', 'app.js',
   'manifest.json', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
