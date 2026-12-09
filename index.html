@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f5b800">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="メモ">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<title>メモ</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- 一覧 -->
+<div id="listView" class="view">
+  <header class="bar">
+    <h1>メモ</h1>
+    <div class="actions">
+      <button id="syncBtn" class="icon" aria-label="同期">
+        <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 0 1-13.7 5.6M4 12a8 8 0 0 1 13.7-5.6M18 3v4h-4M6 21v-4h4"/></svg>
+        <i class="dot"></i>
+      </button>
+      <button id="settingsBtn" class="icon" aria-label="設定">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+      </button>
+    </div>
+  </header>
+  <div class="search"><input id="search" type="search" placeholder="検索" autocomplete="off"></div>
+  <div class="listwrap">
+    <ul id="list"></ul>
+    <p id="empty" hidden>メモはまだありません。<br>右下の ＋ で作成できます。</p>
+  </div>
+  <button id="newBtn" class="fab" aria-label="新規メモ">
+    <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+</div>
+
+<!-- 編集 -->
+<div id="editorView" class="view" hidden>
+  <header class="bar">
+    <button id="backBtn" class="back">
+      <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>メモ
+    </button>
+    <div class="actions">
+      <button id="photoBtn" class="icon" aria-label="写真を追加">
+        <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+      </button>
+      <button id="delBtn" class="icon" aria-label="メモを削除">
+        <svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
+      </button>
+    </div>
+  </header>
+  <div class="scroll">
+    <textarea id="text" placeholder="メモ" spellcheck="false"></textarea>
+    <div id="photos" class="photos"></div>
+  </div>
+  <input type="file" id="file" accept="image/*" multiple hidden>
+</div>
+
+<!-- 写真ビューア -->
+<div id="viewer" hidden>
+  <div class="vbar">
+    <button id="vClose">閉じる</button>
+    <button id="vDel" class="danger">写真を削除</button>
+  </div>
+  <img id="vImg" alt="写真">
+</div>
+
+<!-- 設定 -->
+<div id="sheet" hidden>
+  <div class="panel">
+    <div class="panel-head"><h2>設定</h2><button id="sheetClose">完了</button></div>
+
+    <h3>一覧の表示</h3>
+    <label class="opt"><input type="radio" name="mode" value="first"> 最初の1行のみ</label>
+    <label class="opt"><input type="radio" name="mode" value="preview"> 最初の1行＋次の1行</label>
+    <label class="opt"><input type="radio" name="mode" value="full"> 最初の1行＋本文（最大4行）</label>
+    <label class="opt"><input type="checkbox" id="thumbOpt"> 写真のサムネイルを表示</label>
+
+    <h3>Google Drive</h3>
+    <p id="syncInfo" class="note"></p>
+    <div class="row">
+      <button id="syncNow">今すぐ同期</button>
+      <button id="signOut" class="danger">サインアウト</button>
+    </div>
+
+    <h3>この端末の保存領域</h3>
+    <p id="storageInfo" class="note"></p>
+  </div>
+</div>
+
+<div id="toast" hidden></div>
+
+<script src="config.js"></script>
+<script src="db.js"></script>
+<script src="sync.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
